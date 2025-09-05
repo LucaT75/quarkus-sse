@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Quarkus SSE – Minimal FE Client</title>
+    <style>
+        :root {
+            font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+        }
+
+        body {
+            margin: 24px;
+        }
+
+        header {
+            margin-bottom: 16px;
+        }
+
+        fieldset {
+            border: 1px solid #ccc;
+            padding: 12px;
+            margin-bottom: 12px;
+        }
+
+        label {
+            display: block;
+            margin: 6px 0 2px;
+            font-size: 0.95rem;
+        }
+
+        input,
+        select,
+        button,
+        textarea {
+            font: inherit;
+        }
+
+        input,
+        textarea {
+            width: 100%;
+            box-sizing: border-box;
+        }
+
+        .row {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 12px;
+        }
+
+        .controls {
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
+            margin-top: 8px;
+        }
+
+        #status {
+            padding: 6px 10px;
+            border-radius: 6px;
+            font-weight: 600;
+            display: inline-block;
+        }
+
+        .ok {
+            background: #e6ffed;
+            border: 1px solid #9ae6b4;
+            color: #22543d;
+        }
+
+        .warn {
+            background: #fffbea;
+            border: 1px solid #f6e05e;
+            color: #744210;
+        }
+
+        .err {
+            background: #ffe6e6;
+            border: 1px solid #feb2b2;
+            color: #742a2a;
+        }
+
+        pre {
+            background: #0b1020;
+            color: #e9f0ff;
+            padding: 12px;
+            border-radius: 8px;
+            min-height: 180px;
+            max-height: 45vh;
+            overflow: auto;
+        }
+
+        .muted {
+            opacity: 0.8;
+            font-size: 0.9rem;
+        }
+    </style>
+</head>
+
+<body>
+    <header>
+        <h1>Quarkus SSE – Minimal FE Client</h1>
+        <div id="status" class="warn">disconnected</div>
+    </header>
+
+    <fieldset>
+        <legend>Connection</legend>
+        <div class="row">
+            <div>
+                <label>Server Base URL</label>
+                <input id="baseUrl" value="http://localhost:9080/api/v1" />
+                <div class="muted">Example: http://localhost:9080/api/v1</div>
+            </div>
+            <div>
+                <label>Select stream</label>
+                <select id="streamKind">
+                    <option value="all">/events/stream (all events)</option>
+                    <option value="eventType">/events/stream/{eventType}</option>
+                    <option value="tenant">/events/tenant/{tenantId}/stream</option>
+                    <option value="tenantAndType">/events/tenant/{tenantId}/stream/{eventType}</option>
+                </select>
+            </div>
+        </div>
+
+        <div class="row">
+            <div>
+                <label>tenantId (optional)</label>
+                <input id="tenantId" placeholder="e.g. acme" />
+            </div>
+            <div>
+                <label>eventType (optional)</label>
+                <input id="eventType" placeholder="e.g. order.created" />
+            </div>
+        </div>
+
+        <div class="controls">
+            <button id="connectBtn">Connect</button>
+            <button id="disconnectBtn" disabled>Disconnect</button>
+            <button id="clearBtn">Clear output</button>
+        </div>
+    </fieldset>
+
+    <fieldset>
+        <legend>Emit test event</legend>
+        <div class="row">
+            <div>
+                <label>Event (JSON)</label>
+                <textarea id="emitPayload" rows="6">
+{
+  "eventType": "user.created",
+  "payload": {
+    "description": "The payload of the event"
+  },
+  "id": "evt_123456",
+  "timestamp": "2023-04-15T10:30:00Z",
+  "metadata": {
+    "description": "Optional metadata associated with the event"
+  },
+  "tenantId": "tenant-123"
+}
+        </textarea>
+            </div>
+            <div>
+                <label>Notes</label>
+                <p class="muted">
+                    Sends a <code>POST /events/emit</code> to the Quarkus server. The body is JSON: choose the
+                    fields and structure that the backend expects (in the repo accepts a payload with type/tenant/data).
+                </p>
+                <button id="emitBtn">Send event</button>
+            </div>
+        </div>
+    </fieldset>
+
+    <fieldset>
+        <legend>Stream</legend>
+        <pre id="log"></pre>
+    </fieldset>
+
+    <script>
+        const statusEl = document.getElementById('status');
+        const logEl = document.getElementById('log');
+        const baseUrlEl = document.getElementById('baseUrl');
+        const streamKindEl = document.getElementById('streamKind');
+        const tenantIdEl = document.getElementById('tenantId');
+        const eventTypeEl = document.getElementById('eventType');
+        const connectBtn = document.getElementById('connectBtn');
+        const disconnectBtn = document.getElementById('disconnectBtn');
+        const clearBtn = document.getElementById('clearBtn');
+        const emitBtn = document.getElementById('emitBtn');
+        const emitPayloadEl = document.getElementById('emitPayload');
+
+        let es = null; // EventSource
+ 
+        function getBaseApiUrl() { 
+            const currentOrigin = window.location.origin; // es: http://localhost:9080
+            const currentProtocol = window.location.protocol; // es: http:
+            const currentHost = window.location.host; // es: localhost:9080
+ 
+            return `${currentOrigin}/api/v1`;
+        }
+ 
+        document.addEventListener('DOMContentLoaded', function () {
+            const baseUrlInput = document.getElementById('baseUrl');
+            baseUrlInput.value = getBaseApiUrl();
+        });
+
+        function setStatus(kind, text) {
+            statusEl.className = kind;
+            statusEl.textContent = text;
+        }
+
+        function println(obj) {
+            const line = (typeof obj === 'string') ? obj : JSON.stringify(obj, null, 2);
+            logEl.textContent += line + '\n';
+            logEl.scrollTop = logEl.scrollHeight;
+        }
+
+        function buildStreamUrl() {
+            const base = baseUrlEl.value.replace(/\/+$/, '');
+            const tenant = tenantIdEl.value.trim();
+            const type = eventTypeEl.value.trim();
+
+            switch (streamKindEl.value) {
+                case 'eventType':
+                    return `${base}/events/stream/${encodeURIComponent(type || '')}`;
+                case 'tenant':
+                    return `${base}/events/tenant/${encodeURIComponent(tenant || '')}/stream`;
+                case 'tenantAndType':
+                    return `${base}/events/tenant/${encodeURIComponent(tenant || '')}/stream/${encodeURIComponent(type || '')}`;
+                default:
+                    return `${base}/events/stream`;
+            }
+        }
+
+        function connect() {
+            const url = buildStreamUrl();
+
+            if (es) es.close();
+
+            println(`👉 Connecting to: ${url}`);
+            try {
+                es = new EventSource(url, { withCredentials: false });
+
+                es.onopen = () => {
+                    setStatus('ok', 'connected');
+                    println('✅ SSE opened');
+                    connectBtn.disabled = true;
+                    disconnectBtn.disabled = false;
+                };
+
+                // Messages "without name" (default event)
+                es.onmessage = (e) => {
+                    const entry = { type: 'message', id: e.lastEventId || null, data: safeParse(e.data) };
+                    println(entry);
+                };
+
+                // Handle named events (event:)
+                es.addEventListener('error', (e) => {
+                    setStatus('err', 'error (retrying…)');
+                    println({ type: 'error', details: e });
+                    // EventSource retries automatically; let it handle the backoff.
+                });
+
+                // You can register listeners for known types (if the server uses them)
+                ['ping', 'demo.ping'].forEach(evName => {
+                    es.addEventListener(evName, (e) => {
+                        const entry = { type: evName, id: e.lastEventId || null, data: safeParse(e.data) };
+                        println(entry);
+                    });
+                });
+
+            } catch (err) {
+                setStatus('err', 'error');
+                println({ type: 'exception', error: String(err) });
+            }
+        }
+
+        function disconnect() {
+            if (es) {
+                es.close();
+                es = null;
+            }
+            setStatus('warn', 'disconnected');
+            println('🛑 Connection closed');
+            connectBtn.disabled = false;
+            disconnectBtn.disabled = true;
+        }
+
+        async function emit() {
+            const base = baseUrlEl.value.replace(/\/+$/, '');
+            const url = `${base}/events/emit`;
+            let body;
+            try {
+                body = JSON.parse(emitPayloadEl.value);
+            } catch (e) {
+                alert('Payload is not valid JSON');
+                return;
+            }
+            // utility timestamp
+            if (body?.data && typeof body.data === 'object') {
+                body.data.ts = Date.now();
+            }
+            println(`🚀 POST ${url}`);
+            try {
+                const res = await fetch(url, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(body)
+                });
+                println({ type: 'emit:response', status: res.status });
+            } catch (e) {
+                println({ type: 'emit:error', error: String(e) });
+            }
+        }
+
+        function safeParse(s) {
+            try { return JSON.parse(s); } catch { return s; }
+        }
+
+        connectBtn.addEventListener('click', connect);
+        disconnectBtn.addEventListener('click', disconnect);
+        clearBtn.addEventListener('click', () => logEl.textContent = '');
+        emitBtn.addEventListener('click', emit);
+
+        // UX: prefill payload with current tenant/eventType (if you change selection)
+        function syncPayloadHints() {
+            const payload = safeParse(emitPayloadEl.value);
+            if (typeof payload === 'object' && payload) {
+                if (tenantIdEl.value.trim()) payload.tenantId = tenantIdEl.value.trim();
+                if (eventTypeEl.value.trim()) payload.eventType = eventTypeEl.value.trim();
+                emitPayloadEl.value = JSON.stringify(payload, null, 2);
+            }
+        }
+        tenantIdEl.addEventListener('input', syncPayloadHints);
+        eventTypeEl.addEventListener('input', syncPayloadHints);
+    </script>
+</body>
+
+</html>
